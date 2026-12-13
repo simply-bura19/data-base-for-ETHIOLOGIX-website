@@ -1,0 +1,956 @@
+// EthioLogix – Release 1 database schema (PostgreSQL + Prisma)
+// Source: SRS v2.1, sections 3, 7 and 8.
+
+generator client {
+  provider = "prisma-client-js"
+}
+
+datasource db {
+  provider = "postgresql"
+  url      = env("DATABASE_URL")
+}
+
+// ───────────────────────────── ENUMS ─────────────────────────────
+
+enum AccountType {
+  BUSINESS
+  TRANSPORT_COMPANY
+  INDEPENDENT_DRIVER
+  WAREHOUSE_PROVIDER
+  WAREHOUSE_STAFF
+  ADMIN
+}
+
+enum AccountStatus {
+  PENDING
+  ACTIVE
+  SUSPENDED
+  REJECTED
+}
+
+enum Language {
+  EN
+  AM
+}
+
+enum RoleScope {
+  PLATFORM
+  ORGANIZATION
+}
+
+enum OrganizationType {
+  BUSINESS
+  TRANSPORT_COMPANY
+  WAREHOUSE_PROVIDER
+}
+
+enum VerificationStatus {
+  UNSUBMITTED
+  PENDING
+  APPROVED
+  REJECTED
+  MORE_INFO_REQUIRED
+}
+
+enum DocumentType {
+  BUSINESS_LICENSE
+  TRADE_REGISTRATION
+  TIN_CERTIFICATE
+  TRANSPORT_LICENSE
+  WAREHOUSE_LICENSE
+  NATIONAL_ID
+  DRIVING_LICENCE
+  VEHICLE_REGISTRATION
+  OTHER
+}
+
+enum DriverType {
+  INDEPENDENT
+  COMPANY
+}
+
+enum DriverAvailability {
+  AVAILABLE
+  BUSY
+  UNAVAILABLE
+}
+
+enum VehicleType {
+  PICKUP
+  LIGHT_TRUCK
+  HEAVY_TRUCK
+  FLATBED
+  TANKER
+  REFRIGERATED
+  CONTAINER_CARRIER
+  TRAILER
+  OTHER
+}
+
+enum VehicleStatus {
+  AVAILABLE
+  ASSIGNED
+  RESERVED
+  INACTIVE
+}
+
+enum CargoType {
+  GENERAL
+  FOOD
+  PERISHABLE
+  FRAGILE
+  HAZARDOUS
+  BULK
+  LIVESTOCK
+  MACHINERY
+  CONSTRUCTION
+  OTHER
+}
+
+enum FreightRequestStatus {
+  DRAFT
+  PUBLISHED
+  OFFER_SELECTED
+  BOOKED
+  CANCELLED
+  EXPIRED
+}
+
+enum OfferStatus {
+  SUBMITTED
+  WITHDRAWN
+  SELECTED
+  REJECTED
+  EXPIRED
+}
+
+enum BookingStatus {
+  PENDING_CONFIRMATION
+  CONFIRMED
+  IN_PROGRESS
+  COMPLETED
+  CANCELLED
+}
+
+enum DriverRequestStatus {
+  PENDING
+  ACCEPTED
+  DECLINED
+  CONFIRMED
+  CANCELLED
+  EXPIRED
+}
+
+enum AssignmentStatus {
+  ACTIVE
+  COMPLETED
+  CANCELLED
+}
+
+enum ShipmentStatus {
+  PENDING
+  CONFIRMED
+  ASSIGNED
+  DISPATCHED
+  PICKED_UP
+  IN_TRANSIT
+  DELAYED
+  DELIVERED
+  COMPLETED
+  CANCELLED
+}
+
+enum IncidentType {
+  DELAY
+  BREAKDOWN
+  ACCIDENT
+  DAMAGE
+  OTHER
+}
+
+enum CapacityUnit {
+  SQUARE_METER
+  CUBIC_METER
+  PALLET
+  TON
+}
+
+enum StorageRequestStatus {
+  PENDING
+  CHANGE_PROPOSED
+  ACCEPTED
+  REJECTED
+  WITHDRAWN
+  CANCELLED
+}
+
+enum StorageBookingStatus {
+  CONFIRMED
+  ACTIVE
+  COMPLETED
+  CANCELLED
+}
+
+enum MovementType {
+  RECEIVED
+  RELEASED
+}
+
+enum SubscriptionStatus {
+  PENDING
+  ACTIVE
+  SUSPENDED
+  EXPIRED
+  CANCELLED
+}
+
+enum BillingPeriod {
+  MONTHLY
+  QUARTERLY
+  YEARLY
+}
+
+enum NotificationType {
+  ACCOUNT
+  VERIFICATION
+  OFFER
+  BOOKING
+  DRIVER_REQUEST
+  SHIPMENT
+  STORAGE
+  SUBSCRIPTION
+  SYSTEM
+}
+
+// ───────────────── 1. IDENTITY, ROLES, PERMISSIONS ─────────────────
+
+model User {
+  id                String        @id @default(uuid())
+  email             String        @unique
+  phone             String?       @unique
+  passwordHash      String
+  fullName          String
+  accountType       AccountType
+  status            AccountStatus @default(PENDING)
+  preferredLanguage Language      @default(EN)
+  emailVerifiedAt   DateTime?
+  lastLoginAt       DateTime?
+  createdAt         DateTime      @default(now())
+  updatedAt         DateTime      @updatedAt
+
+  memberships            OrganizationMember[]
+  userRoles              UserRole[]             @relation("UserRoleUser")
+  rolesAssigned          UserRole[]             @relation("UserRoleAssigner")
+  driverProfile          DriverProfile?
+  passwordResetTokens    PasswordResetToken[]
+  verificationsSubmitted VerificationSubmission[] @relation("VerificationSubmitter")
+  verificationsReviewed  VerificationSubmission[] @relation("VerificationReviewer")
+  freightRequests        FreightRequest[]
+  offers                 TransportOffer[]
+  bookingStatusChanges   BookingStatusHistory[]
+  shipmentStatusChanges  ShipmentStatusHistory[]
+  incidentsReported      ShipmentIncident[]
+  deliveriesRecorded     DeliveryProof[]        @relation("DeliveryRecorder")
+  deliveriesConfirmed    DeliveryProof[]        @relation("DeliveryConfirmer")
+  exceptionsApproved     DeliveryProof[]        @relation("DeliveryExceptionApprover")
+  warehouseStaffLinks    WarehouseStaff[]
+  movementsRecorded      WarehouseMovement[]
+  subscriptionsApproved  AccountSubscription[]
+  notifications          Notification[]
+  auditLogs              AuditLog[]
+
+  @@index([accountType, status])
+  @@map("users")
+}
+
+model PasswordResetToken {
+  id        String    @id @default(uuid())
+  userId    String
+  tokenHash String    @unique
+  expiresAt DateTime
+  usedAt    DateTime?
+  createdAt DateTime  @default(now())
+
+  user User @relation(fields: [userId], references: [id], onDelete: Cascade)
+
+  @@index([userId])
+  @@map("password_reset_tokens")
+}
+
+model Role {
+  id          String    @id @default(uuid())
+  name        String    @unique
+  description String?
+  scope       RoleScope @default(PLATFORM)
+  isSystem    Boolean   @default(false) // seeded roles that cannot be deleted
+  isActive    Boolean   @default(true)
+  createdAt   DateTime  @default(now())
+  updatedAt   DateTime  @updatedAt
+
+  permissions RolePermission[]
+  userRoles   UserRole[]
+
+  @@map("roles")
+}
+
+model Permission {
+  id          String   @id @default(uuid())
+  code        String   @unique // e.g. "freight_request:create"
+  resource    String // e.g. "freight_request"
+  action      String // e.g. "create"
+  description String?
+  createdAt   DateTime @default(now())
+
+  roles RolePermission[]
+
+  @@unique([resource, action])
+  @@map("permissions")
+}
+
+model RolePermission {
+  roleId       String
+  permissionId String
+  createdAt    DateTime @default(now())
+
+  role       Role       @relation(fields: [roleId], references: [id], onDelete: Cascade)
+  permission Permission @relation(fields: [permissionId], references: [id], onDelete: Cascade)
+
+  @@id([roleId, permissionId])
+  @@map("role_permissions")
+}
+
+model UserRole {
+  id             String   @id @default(uuid())
+  userId         String
+  roleId         String
+  organizationId String? // set when the role applies inside one organization only
+  assignedById   String?
+  createdAt      DateTime @default(now())
+
+  user         User          @relation("UserRoleUser", fields: [userId], references: [id], onDelete: Cascade)
+  role         Role          @relation(fields: [roleId], references: [id], onDelete: Restrict)
+  organization Organization? @relation(fields: [organizationId], references: [id], onDelete: Cascade)
+  assignedBy   User?         @relation("UserRoleAssigner", fields: [assignedById], references: [id], onDelete: SetNull)
+
+  @@unique([userId, roleId, organizationId])
+  @@index([userId])
+  @@map("user_roles")
+}
+
+// ───────────────── 2. ORGANIZATIONS & VERIFICATION ─────────────────
+
+model Organization {
+  id                 String             @id @default(uuid())
+  type               OrganizationType
+  name               String
+  legalName          String?
+  tinNumber          String?            @unique
+  licenseNumber      String?
+  email              String?
+  phone              String?
+  website            String?
+  address            String?
+  city               String?
+  region             String?
+  description        String?
+  verificationStatus VerificationStatus @default(UNSUBMITTED)
+  status             AccountStatus      @default(PENDING)
+  createdAt          DateTime           @default(now())
+  updatedAt          DateTime           @updatedAt
+
+  members                OrganizationMember[]
+  userRoles              UserRole[]
+  verificationSubmissions VerificationSubmission[]
+  warehouseProvider      WarehouseProvider?
+  vehicles               Vehicle[]
+  companyDrivers         DriverProfile[]
+  freightRequests        FreightRequest[]       @relation("BusinessFreightRequests")
+  offers                 TransportOffer[]
+  bookingsAsBusiness     Booking[]              @relation("BookingBusiness")
+  bookingsAsTransporter  Booking[]              @relation("BookingTransporter")
+  driverServiceRequests  DriverServiceRequest[]
+  storageRequests        StorageRequest[]
+  storageBookings        StorageBooking[]
+  subscriptions          AccountSubscription[]
+
+  @@index([type, status])
+  @@index([verificationStatus])
+  @@map("organizations")
+}
+
+model OrganizationMember {
+  id             String   @id @default(uuid())
+  organizationId String
+  userId         String
+  jobTitle       String?
+  isOwner        Boolean  @default(false)
+  isActive       Boolean  @default(true)
+  joinedAt       DateTime @default(now())
+
+  organization Organization @relation(fields: [organizationId], references: [id], onDelete: Cascade)
+  user         User         @relation(fields: [userId], references: [id], onDelete: Cascade)
+
+  @@unique([organizationId, userId])
+  @@index([userId])
+  @@map("organization_members")
+}
+
+// One submission = one review request. The subject is either an organization
+// or an independent driver profile (exactly one – enforced in constraints.sql).
+model VerificationSubmission {
+  id              String             @id @default(uuid())
+  organizationId  String?
+  driverProfileId String?
+  submittedById   String
+  status          VerificationStatus @default(PENDING)
+  reviewedById    String?
+  reviewNote      String?
+  submittedAt     DateTime           @default(now())
+  reviewedAt      DateTime?
+
+  organization  Organization?  @relation(fields: [organizationId], references: [id], onDelete: Cascade)
+  driverProfile DriverProfile? @relation(fields: [driverProfileId], references: [id], onDelete: Cascade)
+  submittedBy   User           @relation("VerificationSubmitter", fields: [submittedById], references: [id])
+  reviewedBy    User?          @relation("VerificationReviewer", fields: [reviewedById], references: [id], onDelete: SetNull)
+  documents     VerificationDocument[]
+
+  @@index([status, submittedAt])
+  @@index([organizationId])
+  @@index([driverProfileId])
+  @@map("verification_submissions")
+}
+
+// Files are stored privately; only the storage key is kept here (never a public URL).
+model VerificationDocument {
+  id           String       @id @default(uuid())
+  submissionId String
+  type         DocumentType
+  fileKey      String
+  originalName String
+  mimeType     String
+  sizeBytes    Int
+  uploadedAt   DateTime     @default(now())
+
+  submission VerificationSubmission @relation(fields: [submissionId], references: [id], onDelete: Cascade)
+
+  @@index([submissionId])
+  @@map("verification_documents")
+}
+
+// ───────────────── 3. DRIVERS & VEHICLES ─────────────────
+
+model DriverProfile {
+  id                 String             @id @default(uuid())
+  userId             String             @unique
+  driverType         DriverType         @default(INDEPENDENT)
+  organizationId     String? // set only for COMPANY drivers
+  licenceNumber      String             @unique
+  licenceClass       String?
+  licenceExpiry      DateTime?
+  yearsExperience    Int?
+  serviceAreas       String[] // regions / cities the driver can serve
+  availability       DriverAvailability @default(AVAILABLE)
+  verificationStatus VerificationStatus @default(UNSUBMITTED)
+  bio                String?
+  createdAt          DateTime           @default(now())
+  updatedAt          DateTime           @updatedAt
+
+  user                    User                     @relation(fields: [userId], references: [id], onDelete: Cascade)
+  organization            Organization?            @relation(fields: [organizationId], references: [id], onDelete: SetNull)
+  ownedVehicles           Vehicle[]
+  verificationSubmissions VerificationSubmission[]
+  serviceRequests         DriverServiceRequest[]
+  assignments             DriverAssignment[]
+
+  @@index([driverType, availability, verificationStatus])
+  @@index([organizationId])
+  @@map("driver_profiles")
+}
+
+model Vehicle {
+  id                  String        @id @default(uuid())
+  plateNumber         String        @unique // registration number
+  vehicleType         VehicleType
+  make                String?
+  model               String?
+  year                Int?
+  capacityKg          Decimal       @db.Decimal(12, 2)
+  capacityVolumeM3    Decimal?      @db.Decimal(10, 2)
+  status              VehicleStatus @default(AVAILABLE)
+  ownerOrganizationId String? // transport company fleet vehicle
+  ownerDriverId       String? // independent driver's own vehicle
+  createdAt           DateTime      @default(now())
+  updatedAt           DateTime      @updatedAt
+
+  ownerOrganization Organization?      @relation(fields: [ownerOrganizationId], references: [id], onDelete: SetNull)
+  ownerDriver       DriverProfile?     @relation(fields: [ownerDriverId], references: [id], onDelete: SetNull)
+  assignments       DriverAssignment[] // doubles as vehicle assignment history
+
+  @@index([ownerOrganizationId, status])
+  @@index([ownerDriverId])
+  @@map("vehicles")
+}
+
+// ───────────────── 4. FREIGHT MARKETPLACE & BOOKING ─────────────────
+
+model FreightRequest {
+  id                   String               @id @default(uuid())
+  referenceNo          String               @unique // e.g. FR-2026-000123
+  businessOrgId        String
+  createdById          String
+  title                String?
+  pickupAddress        String
+  pickupCity           String
+  pickupLat            Decimal?             @db.Decimal(9, 6)
+  pickupLng            Decimal?             @db.Decimal(9, 6)
+  destinationAddress   String
+  destinationCity      String
+  destinationLat       Decimal?             @db.Decimal(9, 6)
+  destinationLng       Decimal?             @db.Decimal(9, 6)
+  cargoDescription     String
+  cargoType            CargoType
+  weightKg             Decimal?             @db.Decimal(12, 2)
+  quantity             Int?
+  quantityUnit         String?
+  handlingRequirements String?
+  requiredVehicleType  VehicleType?
+  pickupDate           DateTime
+  expectedDeliveryDate DateTime
+  budget               Decimal?             @db.Decimal(14, 2)
+  currency             String               @default("ETB")
+  status               FreightRequestStatus @default(DRAFT)
+  publishedAt          DateTime?
+  cancelledAt          DateTime?
+  cancelReason         String?
+  createdAt            DateTime             @default(now())
+  updatedAt            DateTime             @updatedAt
+
+  businessOrg Organization     @relation("BusinessFreightRequests", fields: [businessOrgId], references: [id])
+  createdBy   User             @relation(fields: [createdById], references: [id])
+  offers      TransportOffer[]
+  booking     Booking?
+
+  @@index([status, publishedAt])
+  @@index([businessOrgId, status])
+  @@index([pickupCity, destinationCity])
+  @@map("freight_requests")
+}
+
+model TransportOffer {
+  id                    String      @id @default(uuid())
+  freightRequestId      String
+  transportOrgId        String
+  submittedById         String
+  price                 Decimal     @db.Decimal(14, 2)
+  currency              String      @default("ETB")
+  estimatedDeliveryDate DateTime
+  terms                 String?
+  validUntil            DateTime?
+  status                OfferStatus @default(SUBMITTED)
+  createdAt             DateTime    @default(now())
+  updatedAt             DateTime    @updatedAt
+
+  freightRequest FreightRequest @relation(fields: [freightRequestId], references: [id], onDelete: Cascade)
+  transportOrg   Organization   @relation(fields: [transportOrgId], references: [id])
+  submittedBy    User           @relation(fields: [submittedById], references: [id])
+  booking        Booking?
+
+  // one live offer per company per request (edit it instead of adding another)
+  @@unique([freightRequestId, transportOrgId])
+  @@index([transportOrgId, status])
+  @@map("transport_offers")
+}
+
+model Booking {
+  id               String        @id @default(uuid())
+  referenceNo      String        @unique // e.g. BK-2026-000123
+  freightRequestId String        @unique
+  transportOfferId String        @unique
+  businessOrgId    String
+  transportOrgId   String
+  agreedPrice      Decimal       @db.Decimal(14, 2)
+  currency         String        @default("ETB")
+  pickupDate       DateTime
+  deliveryDate     DateTime
+  terms            String?
+  status           BookingStatus @default(PENDING_CONFIRMATION)
+  confirmedAt      DateTime?
+  cancelledAt      DateTime?
+  cancelReason     String?
+  createdAt        DateTime      @default(now())
+  updatedAt        DateTime      @updatedAt
+
+  freightRequest FreightRequest         @relation(fields: [freightRequestId], references: [id])
+  transportOffer TransportOffer         @relation(fields: [transportOfferId], references: [id])
+  businessOrg    Organization           @relation("BookingBusiness", fields: [businessOrgId], references: [id])
+  transportOrg   Organization           @relation("BookingTransporter", fields: [transportOrgId], references: [id])
+  statusHistory  BookingStatusHistory[]
+  serviceRequests DriverServiceRequest[]
+  assignments    DriverAssignment[]
+  shipment       Shipment?
+
+  @@index([businessOrgId, status])
+  @@index([transportOrgId, status])
+  @@map("bookings")
+}
+
+model BookingStatusHistory {
+  id          String        @id @default(uuid())
+  bookingId   String
+  fromStatus  BookingStatus?
+  toStatus    BookingStatus
+  changedById String?
+  note        String?
+  createdAt   DateTime      @default(now())
+
+  booking   Booking @relation(fields: [bookingId], references: [id], onDelete: Cascade)
+  changedBy User?   @relation(fields: [changedById], references: [id], onDelete: SetNull)
+
+  @@index([bookingId, createdAt])
+  @@map("booking_status_history")
+}
+
+// ───────────────── 5. DRIVER REQUESTS & ASSIGNMENT ─────────────────
+
+// A transport company invites one independent driver to take a booking.
+// Inviting several drivers = several rows, one per driver.
+model DriverServiceRequest {
+  id                String              @id @default(uuid())
+  bookingId         String
+  requestingOrgId   String
+  driverProfileId   String
+  proposedPayment   Decimal?            @db.Decimal(14, 2)
+  message           String?
+  status            DriverRequestStatus @default(PENDING)
+  respondedAt       DateTime?
+  expiresAt         DateTime?
+  createdAt         DateTime            @default(now())
+  updatedAt         DateTime            @updatedAt
+
+  booking       Booking            @relation(fields: [bookingId], references: [id], onDelete: Cascade)
+  requestingOrg Organization       @relation(fields: [requestingOrgId], references: [id])
+  driverProfile DriverProfile      @relation(fields: [driverProfileId], references: [id])
+  assignment    DriverAssignment?
+
+  @@unique([bookingId, driverProfileId])
+  @@index([driverProfileId, status])
+  @@map("driver_service_requests")
+}
+
+model DriverAssignment {
+  id               String           @id @default(uuid())
+  bookingId        String
+  driverProfileId  String
+  vehicleId        String
+  serviceRequestId String?          @unique // present only for independent drivers
+  status           AssignmentStatus @default(ACTIVE)
+  assignedAt       DateTime         @default(now())
+  endedAt          DateTime?
+
+  booking        Booking               @relation(fields: [bookingId], references: [id], onDelete: Cascade)
+  driverProfile  DriverProfile         @relation(fields: [driverProfileId], references: [id])
+  vehicle        Vehicle               @relation(fields: [vehicleId], references: [id])
+  serviceRequest DriverServiceRequest? @relation(fields: [serviceRequestId], references: [id], onDelete: SetNull)
+
+  @@index([bookingId, status])
+  @@index([driverProfileId, status])
+  @@index([vehicleId, status])
+  @@map("driver_assignments")
+}
+
+// ───────────────── 6. SHIPMENTS & DELIVERY ─────────────────
+
+model Shipment {
+  id                String         @id @default(uuid())
+  bookingId         String         @unique
+  trackingReference String         @unique // e.g. ETX-8F3K2Q9A
+  status            ShipmentStatus @default(PENDING)
+  currentLocation   String?
+  dispatchedAt      DateTime?
+  pickedUpAt        DateTime?
+  deliveredAt       DateTime?
+  completedAt       DateTime?
+  createdAt         DateTime       @default(now())
+  updatedAt         DateTime       @updatedAt
+
+  booking       Booking                 @relation(fields: [bookingId], references: [id])
+  statusHistory ShipmentStatusHistory[]
+  incidents     ShipmentIncident[]
+  deliveryProof DeliveryProof?
+
+  @@index([status])
+  @@map("shipments")
+}
+
+model ShipmentStatusHistory {
+  id          String         @id @default(uuid())
+  shipmentId  String
+  status      ShipmentStatus
+  location    String?
+  note        String?
+  changedById String
+  createdAt   DateTime       @default(now()) // date and time of the update
+
+  shipment  Shipment @relation(fields: [shipmentId], references: [id], onDelete: Cascade)
+  changedBy User     @relation(fields: [changedById], references: [id])
+
+  @@index([shipmentId, createdAt])
+  @@map("shipment_status_history")
+}
+
+model ShipmentIncident {
+  id           String       @id @default(uuid())
+  shipmentId   String
+  type         IncidentType
+  description  String
+  reportedById String
+  resolvedAt   DateTime?
+  createdAt    DateTime     @default(now())
+
+  shipment   Shipment @relation(fields: [shipmentId], references: [id], onDelete: Cascade)
+  reportedBy User     @relation(fields: [reportedById], references: [id])
+
+  @@index([shipmentId])
+  @@map("shipment_incidents")
+}
+
+model DeliveryProof {
+  id                  String    @id @default(uuid())
+  shipmentId          String    @unique
+  recordedById        String
+  receiverName        String
+  receiverPhone       String?
+  deliveryNote        String?
+  photoKeys           String[] // private storage keys
+  signatureKey        String?
+  deliveredAt         DateTime
+  confirmedById       String? // receiver's business user, if confirmed in-app
+  confirmedAt         DateTime?
+  isException         Boolean   @default(false)
+  exceptionReason     String?
+  exceptionApprovedById String?
+  createdAt           DateTime  @default(now())
+
+  shipment          Shipment @relation(fields: [shipmentId], references: [id], onDelete: Cascade)
+  recordedBy        User     @relation("DeliveryRecorder", fields: [recordedById], references: [id])
+  confirmedBy       User?    @relation("DeliveryConfirmer", fields: [confirmedById], references: [id], onDelete: SetNull)
+  exceptionApprovedBy User?  @relation("DeliveryExceptionApprover", fields: [exceptionApprovedById], references: [id], onDelete: SetNull)
+
+  @@map("delivery_proofs")
+}
+
+// ───────────────── 7. WAREHOUSES ─────────────────
+
+// Individuals are modelled as a one-person Organization of type WAREHOUSE_PROVIDER,
+// so verification and subscriptions work the same way for everyone.
+model WarehouseProvider {
+  id             String   @id @default(uuid())
+  organizationId String   @unique
+  businessHours  String?
+  contactPerson  String?
+  createdAt      DateTime @default(now())
+  updatedAt      DateTime @updatedAt
+
+  organization Organization @relation(fields: [organizationId], references: [id], onDelete: Cascade)
+  warehouses   Warehouse[]
+
+  @@map("warehouse_providers")
+}
+
+model Warehouse {
+  id                String       @id @default(uuid())
+  providerId        String
+  name              String
+  address           String
+  city              String
+  region            String?
+  latitude          Decimal?     @db.Decimal(9, 6)
+  longitude         Decimal?     @db.Decimal(9, 6)
+  storageType       String // e.g. "dry", "cold", "open yard"
+  capacityUnit      CapacityUnit
+  totalCapacity     Decimal      @db.Decimal(14, 2)
+  availableCapacity Decimal      @db.Decimal(14, 2)
+  acceptedGoods     CargoType[]
+  storageConditions String?
+  contactPhone      String?
+  contactEmail      String?
+  pricePerUnitPerDay Decimal?    @db.Decimal(14, 2)
+  serviceTerms      String?
+  isActive          Boolean      @default(true)
+  createdAt         DateTime     @default(now())
+  updatedAt         DateTime     @updatedAt
+
+  provider        WarehouseProvider @relation(fields: [providerId], references: [id], onDelete: Cascade)
+  staff           WarehouseStaff[]
+  storageRequests StorageRequest[]
+  storageBookings StorageBooking[]
+
+  @@index([city, storageType, isActive])
+  @@map("warehouses")
+}
+
+model WarehouseStaff {
+  warehouseId String
+  userId      String
+  jobTitle    String?
+  createdAt   DateTime @default(now())
+
+  warehouse Warehouse @relation(fields: [warehouseId], references: [id], onDelete: Cascade)
+  user      User      @relation(fields: [userId], references: [id], onDelete: Cascade)
+
+  @@id([warehouseId, userId])
+  @@map("warehouse_staff")
+}
+
+model StorageRequest {
+  id                String               @id @default(uuid())
+  businessOrgId     String
+  warehouseId       String
+  goodsDescription  String
+  requiredCapacity  Decimal              @db.Decimal(14, 2)
+  expectedArrival   DateTime
+  expectedEndDate   DateTime
+  status            StorageRequestStatus @default(PENDING)
+  proposedChanges   String? // provider's counter-proposal text
+  proposedPrice     Decimal?             @db.Decimal(14, 2)
+  decisionNote      String?
+  decidedAt         DateTime?
+  createdAt         DateTime             @default(now())
+  updatedAt         DateTime             @updatedAt
+
+  businessOrg Organization    @relation(fields: [businessOrgId], references: [id])
+  warehouse   Warehouse       @relation(fields: [warehouseId], references: [id])
+  booking     StorageBooking?
+
+  @@index([warehouseId, status])
+  @@index([businessOrgId, status])
+  @@map("storage_requests")
+}
+
+model StorageBooking {
+  id               String               @id @default(uuid())
+  storageRequestId String               @unique
+  warehouseId      String
+  businessOrgId    String
+  reservedCapacity Decimal              @db.Decimal(14, 2)
+  startDate        DateTime
+  endDate          DateTime
+  agreedPrice      Decimal?             @db.Decimal(14, 2)
+  currency         String               @default("ETB")
+  terms            String?
+  status           StorageBookingStatus @default(CONFIRMED)
+  createdAt        DateTime             @default(now())
+  updatedAt        DateTime             @updatedAt
+
+  storageRequest StorageRequest     @relation(fields: [storageRequestId], references: [id])
+  warehouse      Warehouse          @relation(fields: [warehouseId], references: [id])
+  businessOrg    Organization       @relation(fields: [businessOrgId], references: [id])
+  movements      WarehouseMovement[]
+
+  @@index([warehouseId, status, startDate, endDate])
+  @@index([businessOrgId])
+  @@map("storage_bookings")
+}
+
+model WarehouseMovement {
+  id               String       @id @default(uuid())
+  storageBookingId String
+  type             MovementType
+  description      String
+  quantity         Decimal?     @db.Decimal(14, 2)
+  unit             String?
+  note             String?
+  recordedById     String
+  occurredAt       DateTime     @default(now())
+
+  storageBooking StorageBooking @relation(fields: [storageBookingId], references: [id], onDelete: Cascade)
+  recordedBy     User           @relation(fields: [recordedById], references: [id])
+
+  @@index([storageBookingId, occurredAt])
+  @@map("warehouse_movements")
+}
+
+// ───────────────── 8. SUBSCRIPTIONS ─────────────────
+
+model SubscriptionPlan {
+  id                      String        @id @default(uuid())
+  name                    String        @unique // Free, Business, Professional, Warehouse Provider, Enterprise
+  description             String?
+  forOrgType              OrganizationType?
+  billingPeriod           BillingPeriod @default(MONTHLY)
+  price                   Decimal       @default(0) @db.Decimal(14, 2) // prices TBD after market research
+  currency                String        @default("ETB")
+  maxFreightRequestsPerMonth Int? // null = unlimited
+  maxWarehouseListings    Int?
+  maxStaffAccounts        Int?
+  features                Json? // e.g. { "reports": true, "warehouseSearch": true }
+  isActive                Boolean       @default(true)
+  createdAt               DateTime      @default(now())
+  updatedAt               DateTime      @updatedAt
+
+  subscriptions AccountSubscription[]
+
+  @@map("subscription_plans")
+}
+
+// Each row is one subscription period, so the table is also the subscription history.
+model AccountSubscription {
+  id               String             @id @default(uuid())
+  organizationId   String
+  planId           String
+  status           SubscriptionStatus @default(PENDING)
+  startDate        DateTime?
+  endDate          DateTime?
+  paymentReference String?
+  paymentEvidenceKey String?
+  approvedById     String?
+  approvedAt       DateTime?
+  note             String?
+  createdAt        DateTime           @default(now())
+  updatedAt        DateTime           @updatedAt
+
+  organization Organization     @relation(fields: [organizationId], references: [id], onDelete: Cascade)
+  plan         SubscriptionPlan @relation(fields: [planId], references: [id])
+  approvedBy   User?            @relation(fields: [approvedById], references: [id], onDelete: SetNull)
+
+  @@index([organizationId, status])
+  @@map("account_subscriptions")
+}
+
+// ───────────────── 9. NOTIFICATIONS & AUDIT ─────────────────
+
+model Notification {
+  id         String           @id @default(uuid())
+  userId     String
+  type       NotificationType
+  title      String
+  message    String
+  entityType String? // e.g. "Booking"
+  entityId   String?
+  isRead     Boolean          @default(false)
+  readAt     DateTime?
+  createdAt  DateTime         @default(now())
+
+  user User @relation(fields: [userId], references: [id], onDelete: Cascade)
+
+  @@index([userId, isRead, createdAt])
+  @@map("notifications")
+}
+
+model AuditLog {
+  id          String   @id @default(uuid())
+  actorUserId String?
+  action      String // e.g. "ROLE_PERMISSIONS_UPDATED"
+  entityType  String
+  entityId    String?
+  oldValues   Json?
+  newValues   Json?
+  ipAddress   String?
+  createdAt   DateTime @default(now())
+
+  actor User? @relation(fields: [actorUserId], references: [id], onDelete: SetNull)
+
+  @@index([entityType, entityId])
+  @@index([actorUserId, createdAt])
+  @@map("audit_logs")
+}
